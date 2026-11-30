@@ -1,0 +1,7 @@
+torch==2.9.1
+torchvision==0.24.1
+numpy>=1.24,<3
+opencv-python>=4.8,<5
+Pillow>=10,<13
+reportlab>=4,<5
+cryptography>=42
