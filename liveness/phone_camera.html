@@ -1,0 +1,440 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Камера телефона</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --background: #111821;
+      --panel: #1a2431;
+      --border: #405165;
+      --muted: #c0cddb;
+      --text: #f3f7fb;
+      --accent: #a2e3cb;
+      --warning: #ffccaa;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: var(--background);
+      color: var(--text);
+      font: 1rem/1.5 system-ui, sans-serif;
+    }
+
+    main {
+      width: min(100%, 34rem);
+      margin-inline: auto;
+      padding: clamp(1rem, 4vw, 2rem);
+    }
+
+    h1 {
+      margin: 0 0 .35rem;
+      font-size: clamp(1.65rem, 6vw, 2rem);
+      letter-spacing: -.02em;
+      line-height: 1.2;
+    }
+
+    p { margin: 0; }
+
+    .description, .privacy {
+      color: var(--muted);
+      font-size: .925rem;
+    }
+
+    .preview {
+      display: grid;
+      position: relative;
+      place-items: center;
+      min-height: 8rem;
+      height: min(63vw, 19rem, 40vh);
+      overflow: hidden;
+      margin-top: 1.15rem;
+      border: 1px solid var(--border);
+      border-radius: .75rem;
+      background: #0b1017;
+      color: var(--muted);
+    }
+
+    video {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+    }
+
+    video.front { transform: scaleX(-1); }
+
+    #status {
+      min-height: 3em;
+      margin: .65rem 0 .85rem;
+      color: var(--muted);
+      font-size: .925rem;
+    }
+
+    #status[data-tone="success"] { color: var(--accent); }
+    #status[data-tone="warning"] { color: var(--warning); }
+
+    label {
+      display: block;
+      margin-bottom: .3rem;
+      font-weight: 600;
+    }
+
+    input, button {
+      min-height: 2.9rem;
+      border: 1px solid var(--border);
+      border-radius: .5rem;
+      background: var(--panel);
+      color: var(--text);
+      font: inherit;
+    }
+
+    input {
+      width: 100%;
+      padding: .5rem .7rem;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: .14em;
+    }
+
+    input:focus-visible, button:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .actions {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: .55rem;
+      margin: .75rem 0;
+    }
+
+    button {
+      padding: .4rem .65rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    button[hidden] { display: none; }
+
+    #start {
+      grid-column: 1 / -1;
+      border-color: var(--accent);
+      background: var(--accent);
+      color: #0e2e27;
+    }
+
+    button:disabled, input:disabled {
+      opacity: .6;
+      cursor: default;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Камера телефона</h1>
+      <p class="description">Подключите телефон и компьютер к одной сети Wi-Fi.</p>
+    </header>
+
+    <div class="preview">
+      <p id="idle-preview">Камера выключена</p>
+      <video id="video" autoplay playsinline muted hidden aria-label="Предпросмотр камеры"></video>
+    </div>
+
+    <p id="status" role="status" aria-live="polite">Введите код с экрана компьютера.</p>
+
+    <form id="connection" novalidate>
+      <label for="code">Восьмизначный код</label>
+      <input id="code" type="text" inputmode="numeric" maxlength="8"
+             autocomplete="off" spellcheck="false" enterkeyhint="go" required>
+      <div class="actions">
+        <button id="start" type="submit">Включить камеру</button>
+        <button id="switch" type="button" hidden>Сменить камеру</button>
+        <button id="stop" type="button" hidden>Остановить</button>
+      </div>
+    </form>
+
+    <p class="privacy">Кадры передаются на компьютер без звука, пока камера включена.</p>
+  </main>
+  <script>
+    "use strict";
+
+    const form = document.getElementById("connection");
+    const codeField = document.getElementById("code");
+    const preview = document.getElementById("video");
+    const idlePreview = document.getElementById("idle-preview");
+    const status = document.getElementById("status");
+    const startButton = document.getElementById("start");
+    const stopButton = document.getElementById("stop");
+    const switchButton = document.getElementById("switch");
+    const canvas = document.createElement("canvas");
+    const context = canvas.getContext("2d");
+    const interval = 1000 / 6;
+    const maxEdge = 960;
+    const maxFrameBytes = 1_000_000;
+
+    let active = null;
+    let facing = "environment";
+
+    function show(message, tone = "neutral") {
+      if (status.textContent !== message) {
+        status.textContent = message;
+      }
+      status.dataset.tone = tone;
+    }
+
+    function setControls(isActive, hasPreview = false) {
+      codeField.disabled = isActive;
+      startButton.hidden = isActive;
+      stopButton.hidden = !isActive;
+      switchButton.hidden = !isActive;
+      switchButton.disabled = !hasPreview;
+    }
+
+    function stopTracks(stream) {
+      if (stream) {
+        for (const track of stream.getTracks()) {
+          track.stop();
+        }
+      }
+    }
+
+    function release() {
+      const session = active;
+      active = null;
+      if (session) {
+        window.clearTimeout(session.timer);
+        if (session.request) {
+          session.request.abort();
+        }
+        stopTracks(session.stream);
+      }
+      preview.pause();
+      preview.srcObject = null;
+      preview.hidden = true;
+      idlePreview.hidden = false;
+      setControls(false);
+    }
+
+    function finish(message, tone = "neutral") {
+      release();
+      show(message, tone);
+    }
+
+    function cameraError(error) {
+      switch (error.name) {
+        case "NotAllowedError":
+        case "SecurityError":
+          return "Разрешите доступ к камере для этого сайта в настройках Safari и повторите.";
+        case "NotFoundError":
+        case "OverconstrainedError":
+          return "Камера недоступна. Проверьте настройки устройства и повторите.";
+        case "NotReadableError":
+        case "AbortError":
+          return "Закройте другие приложения, которые используют камеру, и повторите.";
+        default:
+          return "Не удалось запустить предпросмотр. Перезагрузите страницу и повторите.";
+      }
+    }
+
+    function schedule(session, delay) {
+      if (active === session) {
+        session.timer = window.setTimeout(() => upload(session), delay);
+      }
+    }
+
+    function encodeFrame(quality) {
+      return new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", quality));
+    }
+
+    async function makeFrame() {
+      const width = preview.videoWidth;
+      const height = preview.videoHeight;
+      const scale = Math.min(1, maxEdge / Math.max(width, height));
+      const frameWidth = Math.max(1, Math.round(width * scale));
+      const frameHeight = Math.max(1, Math.round(height * scale));
+      if (canvas.width !== frameWidth || canvas.height !== frameHeight) {
+        canvas.width = frameWidth;
+        canvas.height = frameHeight;
+      }
+      context.drawImage(preview, 0, 0, frameWidth, frameHeight);
+      const frame = await encodeFrame(.78);
+      if (frame && frame.size > maxFrameBytes) {
+        return encodeFrame(.55);
+      }
+      return frame;
+    }
+
+    async function sendFrame(session, blob) {
+      const request = new AbortController();
+      session.request = request;
+      const deadline = window.setTimeout(() => request.abort(), 4000);
+      try {
+        return await fetch("/frame", {
+          method: "POST",
+          headers: {"X-Camera-Code": session.code, "Content-Type": "image/jpeg"},
+          body: blob,
+          signal: request.signal,
+          credentials: "omit",
+          cache: "no-store",
+          redirect: "error"
+        });
+      } finally {
+        window.clearTimeout(deadline);
+        session.request = null;
+      }
+    }
+
+    async function upload(session) {
+      if (active !== session) {
+        return;
+      }
+      if (preview.readyState < 2 || !preview.videoWidth || !preview.videoHeight) {
+        schedule(session, interval);
+        return;
+      }
+
+      const begin = performance.now();
+      let blob;
+      try {
+        blob = await makeFrame();
+      } catch {
+        blob = null;
+      }
+      if (active !== session) {
+        return;
+      }
+      if (!blob || blob.size > maxFrameBytes) {
+        finish("Safari не удалось подготовить кадр. Откройте страницу заново.", "warning");
+        return;
+      }
+
+      let response;
+      try {
+        response = await sendFrame(session, blob);
+      } catch {
+        if (active === session) {
+          show("Нет связи. Проверьте сеть Wi-Fi и окно программы на компьютере.", "warning");
+          schedule(session, 1250);
+        }
+        return;
+      }
+      if (active !== session) {
+        return;
+      }
+
+      switch (response.status) {
+        case 204:
+          show("Кадры поступают на компьютер.", "success");
+          schedule(session, Math.max(0, interval - (performance.now() - begin)));
+          break;
+        case 403:
+          finish("Код не принят. Сверьте восемь цифр с кодом на компьютере.", "warning");
+          break;
+        case 429:
+          show("Слишком много запросов. Повторное подключение через несколько секунд.", "warning");
+          schedule(session, 2500);
+          break;
+        default:
+          show("Компьютер не принял кадр. Проверьте окно программы на компьютере.", "warning");
+          schedule(session, 1250);
+      }
+    }
+
+    async function start(code) {
+      const session = {code, stream: null, timer: 0, request: null};
+      active = session;
+      setControls(true);
+      show("Разрешите Safari использовать камеру, если появится запрос.");
+
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: {
+            facingMode: {ideal: facing},
+            width: {ideal: 1280},
+            height: {ideal: 720},
+            frameRate: {ideal: 24}
+          }
+        });
+        if (active !== session) {
+          stopTracks(stream);
+          return;
+        }
+
+        session.stream = stream;
+        const track = stream.getVideoTracks()[0];
+        facing = track.getSettings().facingMode || facing;
+        track.addEventListener("ended", () => {
+          if (active === session) {
+            finish("Камера отключилась. Включите её снова.", "warning");
+          }
+        });
+        preview.classList.toggle("front", facing === "user");
+        preview.srcObject = stream;
+        preview.hidden = false;
+        idlePreview.hidden = true;
+        await preview.play();
+        if (active === session) {
+          setControls(true, true);
+          show("Подключение к компьютеру…");
+          schedule(session, 0);
+        }
+      } catch (error) {
+        if (active === session) {
+          finish(cameraError(error), "warning");
+        }
+      }
+    }
+
+    const captureAvailable = window.isSecureContext && navigator.mediaDevices &&
+      navigator.mediaDevices.getUserMedia && context;
+
+    if (!captureAvailable) {
+      startButton.disabled = true;
+      show("Откройте в Safari HTTPS-адрес из окна программы. Телефон должен доверять сертификату.", "warning");
+    }
+
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      if (active || !captureAvailable) {
+        return;
+      }
+      const code = codeField.value.trim();
+      if (!/^[0-9]{8}$/.test(code)) {
+        show("Введите восемь цифр с экрана компьютера.", "warning");
+        codeField.focus();
+        return;
+      }
+      start(code);
+    });
+
+    stopButton.addEventListener("click", () => finish("Передача остановлена."));
+    switchButton.addEventListener("click", () => {
+      if (active) {
+        const code = active.code;
+        facing = facing === "environment" ? "user" : "environment";
+        release();
+        start(code);
+      }
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden && active) {
+        finish("Передача остановлена. Включите камеру, когда вернётесь на страницу.");
+      }
+    });
+    window.addEventListener("pagehide", () => {
+      if (active) {
+        finish("Передача остановлена.");
+      }
+    });
+  </script>
+</body>
+</html>

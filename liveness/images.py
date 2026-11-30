@@ -1,0 +1,44 @@
+import torch
+import torch.nn.functional as functional
+from PIL import Image
+from torch.utils.data import Dataset
+
+from .model import image_transform
+
+
+class FaceDataset(Dataset):
+    def __init__(self, records: list, training: bool = False):
+        self.records = records
+        self.transform = image_transform(training)
+
+    def __len__(self) -> int:
+        return len(self.records)
+
+    def __getitem__(self, index: int):
+        record = self.records[index]
+        try:
+            with Image.open(record.path) as image:
+                tensor = self.transform(image.convert("RGB"))
+        except OSError as error:
+            raise ValueError(f"Unable to read image {record.path}: {error}") from error
+        return tensor, float(record.label)
+
+
+@torch.inference_mode()
+def score_images(model, loader, device: torch.device) -> tuple[list[float], float]:
+    model.eval()
+    scores = []
+    total_loss = torch.zeros(2, dtype=torch.float64, device=device)
+    totals = torch.zeros(2, dtype=torch.int64, device=device)
+    for images, targets in loader:
+        targets = targets.to(device=device, dtype=torch.float32, non_blocking=True)
+        logits = model(images.to(device, non_blocking=True)).flatten()
+        losses = functional.binary_cross_entropy_with_logits(logits, targets, reduction="none")
+        scores.extend(logits.sigmoid().cpu().tolist())
+        for label in (0, 1):
+            is_label = targets == label
+            total_loss[label] += losses[is_label].sum()
+            totals[label] += is_label.sum()
+    if (totals == 0).any():
+        raise ValueError("Scoring requires both FAKE and REAL examples.")
+    return scores, (total_loss / totals).mean().item()
