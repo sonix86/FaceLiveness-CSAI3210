@@ -1,0 +1,26 @@
+{
+  "name": "",
+  "student_id": "",
+  "github_url": "",
+  "collection_method": "",
+  "collection_conditions": "",
+  "failures": [
+    {
+      "observation": "",
+      "expected": "",
+      "predicted": "",
+      "explanation": ""
+    },
+    {
+      "observation": "",
+      "expected": "",
+      "predicted": "",
+      "explanation": ""
+    }
+  ],
+  "ethics": {
+    "consent_and_privacy": "",
+    "risks_and_limitations": ""
+  },
+  "ai_disclosure": "I used OpenAI Codex to draft the Python project and the script that formats this report."
+}
