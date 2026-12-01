@@ -106,13 +106,3 @@ Use the command from the Safari section for the bridge. For Camo, run the follow
 Confirm the feed comes from the iPhone. Each numbered face has its own liveness score. Head direction is relative to the image and gaze is approximate relative to the eyes. The preview can show closed eyes, an open mouth, possible hand overlap, hair across the eyes or nose, a mask, glasses, sunglasses and a visible outline around a face. The liveness score comes from the face crop. Press **Q** to close the window.
 
 The bundled model files and license notices are in `liveness/assets/`. Face detection uses the March 2023 YuNet model. Face and hand observations use the Float16 v1 MediaPipe landmark models. Hair overlap uses the MediaPipe Hair Segmenter. Mask and glasses observations use the Qualcomm v0.67.0 float ONNX FaceAttribNet export. [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) · [MediaPipe Face Landmarker](https://developers.google.com/edge/mediapipe/solutions/vision/face_landmarker) · [MediaPipe Hand Landmarker](https://developers.google.com/edge/mediapipe/solutions/vision/hand_landmarker) · [MediaPipe Hair Segmenter](https://huggingface.co/litert-community/MediaPipe-ImageSegmenter-Hair) · [FaceAttribNet](https://huggingface.co/qualcomm/Facial-Attribute-Detection)
-
-## Generate the report
-
-Copy `report/report_details.example.json` to `report/report_details.json` if needed. Enter your name, student ID, GitHub URL, collection details, two or three observed failures and the ethics discussion. Review the AI disclosure. [Report instructions](report/README.md)
-
-```powershell
-& $python report/generate_report.py
-```
-
-Submit the completed PDF to Canvas. Share the code and README in your GitHub repository. Keep face data, trained weights and private report materials local.
