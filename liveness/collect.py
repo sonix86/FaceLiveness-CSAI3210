@@ -88,7 +88,8 @@ def collect(args: argparse.Namespace) -> int:
         with preview_camera(args.source, window, args.backend) as camera:
             while count < args.count:
                 frame = read_frame(camera)
-                face = detector.crop_face(frame)
+                faces = detector.crop_faces(frame)
+                face = faces[0] if len(faces) == 1 else None
                 now = time.monotonic()
 
                 if next_capture is not None and now >= next_capture and face is not None:
@@ -97,7 +98,9 @@ def collect(args: argparse.Namespace) -> int:
                     next_capture = time.monotonic() + args.interval
 
                 status = f"{args.presentation} | {count}/{args.count} saved"
-                if face is None:
+                if len(faces) > 1:
+                    status += " | Keep one face in view"
+                elif not faces:
                     status += " | No face detected"
                 controls = "Space to start | Q or Esc to quit" if next_capture is None else "Q or Esc to quit"
                 key = show_preview(window, frame, face, status, controls)

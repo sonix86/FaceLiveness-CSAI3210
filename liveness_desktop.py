@@ -124,7 +124,7 @@ class FaceLivenessApp:
         self.log_decoder = None
         self.action_buttons = []
 
-        self.source = tk.StringVar(value="1")
+        self.source = tk.StringVar(value="0")
         self.backend = tk.StringVar(value=next(iter(BACKENDS)))
         self.devices = {"CPU": "cpu"} if getattr(sys, "frozen", False) else DEVICES
         self.device = tk.StringVar(value=next(iter(self.devices)))

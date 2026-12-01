@@ -60,9 +60,9 @@ def import_clip(
             next_sample = timestamp + args.interval
             if rotate is not None:
                 frame = cv2.rotate(frame, rotate)
-            face = detector.crop_face(frame)
-            if face is not None:
-                save_capture(manifest, rows, face.image, args.subject, args.presentation)
+            faces = detector.crop_faces(frame)
+            if len(faces) == 1:
+                save_capture(manifest, rows, faces[0].image, args.subject, args.presentation)
                 saved += 1
     finally:
         capture.release()
@@ -99,8 +99,8 @@ def import_videos(args: argparse.Namespace) -> None:
     if empty:
         names = ", ".join(empty)
         raise ValueError(
-            f"No faces were detected in sampled frames from {names}. "
-            "Check that the clip is upright and shows a frontal face. Use --rotate for sideways clips."
+            f"No sampled frame from {names} showed exactly one detectable face. "
+            "Keep a single face in view and use --rotate for sideways clips."
         )
 
 

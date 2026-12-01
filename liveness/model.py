@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from pathlib import Path
 
 import torch
@@ -11,6 +12,7 @@ BACKBONE = "MobileNetV3 Small"
 WEIGHTS = MobileNet_V3_Small_Weights.IMAGENET1K_V1
 IMAGE_SIZE = 224
 CHECKPOINT_VERSION = 1
+INFERENCE_BATCH_SIZE = 16
 
 
 def select_device(device: str) -> torch.device:
@@ -56,7 +58,16 @@ class LivenessPredictor:
         self.model.to(self.device).eval()
         self.transform = image_transform()
 
-    @torch.inference_mode()
     def predict_real(self, image_rgb: Image.Image) -> float:
-        batch = self.transform(image_rgb.convert("RGB")).unsqueeze(0).to(self.device)
-        return float(self.model(batch).sigmoid().item())
+        return self.predict_real_batch([image_rgb])[0]
+
+    @torch.inference_mode()
+    def predict_real_batch(self, images_rgb: Sequence[Image.Image]) -> list[float]:
+        """Score images in input order while bounding memory for large groups."""
+        scores = []
+        for offset in range(0, len(images_rgb), INFERENCE_BATCH_SIZE):
+            images = images_rgb[offset:offset + INFERENCE_BATCH_SIZE]
+            tensors = [self.transform(image.convert("RGB")) for image in images]
+            batch = torch.stack(tensors).to(self.device)
+            scores.extend(self.model(batch).flatten().sigmoid().cpu().tolist())
+        return scores

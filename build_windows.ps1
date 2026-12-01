@@ -2,7 +2,9 @@
 
 [CmdletBinding()]
 param(
-    [string]$PythonExe = (Join-Path $PSScriptRoot '.build-venv\Scripts\python.exe')
+    [string]$PythonExe = (Join-Path $PSScriptRoot '.build-venv\Scripts\python.exe'),
+    [ValidatePattern('^FaceLiveness(?:-[0-9A-Za-z]+)*$')]
+    [string]$AppName = 'FaceLiveness'
 )
 
 Set-StrictMode -Version Latest
@@ -19,7 +21,6 @@ if ($null -eq $python) {
     throw "Build Python is missing: $PythonExe. Pass -PythonExe with the path to the prepared build environment."
 }
 
-$appName = 'FaceLiveness'
 $distDirectory = Join-Path $repo 'dist'
 $workDirectory = Join-Path $repo 'build'
 $appDirectory = Join-Path $distDirectory $appName
@@ -43,10 +44,9 @@ foreach ($localData in @('data', 'runs')) {
 }
 
 $probe = @'
-import json
-from pathlib import Path
-
 import cv2
+import mediapipe
+import onnxruntime
 import PyInstaller
 import tkinter
 import torch
@@ -54,18 +54,32 @@ import torchvision
 
 if torch.version.cuda is not None or torch.version.hip is not None:
     raise SystemExit('Install the PyTorch CPU wheels in the build environment.')
-
-cascade = Path(cv2.data.haarcascades, 'haarcascade_frontalface_default.xml')
-print(json.dumps(str(cascade.resolve(strict=True))))
+if not hasattr(cv2, 'FaceDetectorYN') or not all(
+    hasattr(mediapipe.tasks.vision, task)
+    for task in ('FaceLandmarker', 'HandLandmarker', 'ImageSegmenter')
+):
+    raise SystemExit('Install OpenCV with YuNet and MediaPipe Tasks for this build.')
+if 'CPUExecutionProvider' not in onnxruntime.get_available_providers():
+    raise SystemExit('Install ONNX Runtime with the CPU execution provider.')
 '@
+
+$assetsDirectory = Join-Path $repo 'liveness\assets'
+foreach ($modelFile in @(
+    'face_detection_yunet_2023mar.onnx', 'face_landmarker.task', 'hand_landmarker.task',
+    'face_attrib_net.onnx', 'face_attrib_net.data', 'hair_segmenter.tflite'
+)) {
+    $modelPath = Join-Path $assetsDirectory $modelFile
+    if (-not (Test-Path -LiteralPath $modelPath -PathType Leaf)) {
+        throw "Model file is missing: $modelPath"
+    }
+}
 
 Push-Location -LiteralPath $repo
 try {
-    $cascadeJson = $probe | & $python.Path -I -
+    $probe | & $python.Path -I -
     if ($LASTEXITCODE -ne 0) {
         throw "Build dependency check failed for $($python.Path)."
     }
-    $cascadePath = ConvertFrom-Json -InputObject $cascadeJson
     $buildArguments = @(
         '-I', '-m', 'PyInstaller',
         '--name', $appName,
@@ -73,7 +87,9 @@ try {
         '--distpath', $distDirectory,
         '--workpath', $workDirectory,
         '--specpath', $workDirectory,
-        '--add-data', "${cascadePath}:cv2/data",
+        '--add-data', "${assetsDirectory}:liveness/assets",
+        '--collect-binaries', 'mediapipe',
+        '--collect-binaries', 'onnxruntime',
         $entryPoint
     )
     & $python.Path @buildArguments

@@ -2,14 +2,28 @@ import torch
 import torch.nn.functional as functional
 from PIL import Image
 from torch.utils.data import Dataset
+from torchvision import transforms
 
-from .model import image_transform
+from .model import IMAGE_SIZE, image_transform
 
 
 class FaceDataset(Dataset):
-    def __init__(self, records: list, training: bool = False):
+    def __init__(self, records: list, training: bool = False, robust_augment: bool = False):
         self.records = records
         self.transform = image_transform(training)
+        if training and robust_augment:
+            self.transform = transforms.Compose([
+                transforms.Resize((IMAGE_SIZE, IMAGE_SIZE), antialias=True),
+                transforms.RandomApply([
+                    transforms.RandomAffine(10, translate=(0.035, 0.035), scale=(0.94, 1.06),
+                                            interpolation=transforms.InterpolationMode.BILINEAR, fill=114),
+                ], p=0.35),
+                transforms.RandomApply([
+                    transforms.ColorJitter(brightness=0.15, contrast=0.15, saturation=0.1),
+                ], p=0.35),
+                self.transform,
+                transforms.RandomErasing(p=0.2, scale=(0.025, 0.10), ratio=(0.3, 2.5)),
+            ])
 
     def __len__(self) -> int:
         return len(self.records)

@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from dataclasses import dataclass
+from math import ceil, floor, isfinite
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -9,46 +10,89 @@ import cv2
 import numpy as np
 
 
+MODEL_PATH = Path(__file__).resolve().parent / "assets" / "face_detection_yunet_2023mar.onnx"
+DETECTION_EDGE = 640
+CROP_MARGIN = 1.35
+Box = tuple[int, int, int, int]
+
+
 @dataclass(frozen=True)
 class FaceCrop:
     image: np.ndarray
-    box: tuple[int, int, int, int]
+    box: Box
+    face_box: Box | None = None
 
 
 class FaceDetector:
     def __init__(self):
-        cascade = Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml"
-        self.classifier = cv2.CascadeClassifier(str(cascade))
-        if self.classifier.empty():
-            raise OSError(f"Could not load OpenCV's face detector from {cascade}")
+        if not MODEL_PATH.is_file():
+            raise OSError(
+                f"YuNet face detection requires {MODEL_PATH}. "
+                "Restore the model file or extract the complete application folder again."
+            )
+        try:
+            if str(MODEL_PATH).isascii():
+                self.detector = cv2.FaceDetectorYN.create(str(MODEL_PATH), "", (320, 320), 0.8)
+            else:
+                model = np.frombuffer(MODEL_PATH.read_bytes(), dtype=np.uint8)
+                self.detector = cv2.FaceDetectorYN.create("onnx", model, (), (320, 320), 0.8)
+        except (AttributeError, OSError, TypeError, cv2.error) as error:
+            raise OSError(
+                f"Could not load the YuNet model from {MODEL_PATH}. "
+                "Verify the ONNX file and OpenCV installation."
+            ) from error
 
     def crop_face(self, frame: np.ndarray) -> FaceCrop | None:
+        faces = self.crop_faces(frame)
+        return faces[0] if faces else None
+
+    def crop_faces(self, frame: np.ndarray) -> list[FaceCrop]:
+        if frame.ndim != 3 or frame.shape[2] != 3 or not frame.size:
+            return []
+
         height, width = frame.shape[:2]
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        if max(height, width) > 720:
-            scale = 720 / max(height, width)
-            gray = cv2.resize(
-                gray, (max(1, round(width * scale)), max(1, round(height * scale))),
+        detection_frame = frame
+        if max(height, width) > DETECTION_EDGE:
+            scale = DETECTION_EDGE / max(height, width)
+            detection_frame = cv2.resize(
+                frame, (max(1, round(width * scale)), max(1, round(height * scale))),
                 interpolation=cv2.INTER_AREA,
             )
-        gray = cv2.equalizeHist(gray)
-        rectangles = self.classifier.detectMultiScale(
-            gray, scaleFactor=1.1, minNeighbors=5, minSize=(32, 32)
-        )
-        if len(rectangles) == 0:
-            return None
 
-        x, y, face_width, face_height = max(
-            rectangles, key=lambda rect: int(rect[2]) * int(rect[3])
-        )
-        scale_x, scale_y = width / gray.shape[1], height / gray.shape[0]
-        center_x = (x + face_width / 2) * scale_x
-        center_y = (y + face_height / 2) * scale_y
-        side = min(height, width, round(1.35 * max(face_width * scale_x, face_height * scale_y)))
-        left = min(max(0, round(center_x - side / 2)), width - side)
-        top = min(max(0, round(center_y - side / 2)), height - side)
-        right, bottom = left + side, top + side
-        return FaceCrop(frame[top:bottom, left:right].copy(), (left, top, right, bottom))
+        detection_height, detection_width = detection_frame.shape[:2]
+        self.detector.setInputSize((detection_width, detection_height))
+        _, detections = self.detector.detect(detection_frame)
+        if detections is None:
+            return []
+
+        scale_x, scale_y = width / detection_width, height / detection_height
+        boxes = []
+        for detection in detections:
+            x, y, face_width, face_height = map(float, detection[:4])
+            if (not all(isfinite(value) for value in (x, y, face_width, face_height))
+                    or face_width <= 0 or face_height <= 0):
+                continue
+            left = max(0, floor(x * scale_x))
+            top = max(0, floor(y * scale_y))
+            right = min(width, ceil((x + face_width) * scale_x))
+            bottom = min(height, ceil((y + face_height) * scale_y))
+            if right > left and bottom > top:
+                boxes.append((left, top, right, bottom))
+
+        boxes.sort(key=lambda box: (box[2] - box[0]) * (box[3] - box[1]), reverse=True)
+        return [_make_crop(frame, box) for box in boxes]
+
+
+def _make_crop(frame: np.ndarray, face_box: Box) -> FaceCrop:
+    height, width = frame.shape[:2]
+    left, top, right, bottom = face_box
+    center_x, center_y = (left + right) / 2, (top + bottom) / 2
+    side = min(height, width, round(CROP_MARGIN * max(right - left, bottom - top)))
+    crop_left = min(max(0, round(center_x - side / 2)), width - side)
+    crop_top = min(max(0, round(center_y - side / 2)), height - side)
+    crop_right, crop_bottom = crop_left + side, crop_top + side
+    crop = frame[crop_top:crop_bottom, crop_left:crop_right].copy()
+    return FaceCrop(crop, (crop_left, crop_top, crop_right, crop_bottom), face_box)
 
 
 def camera_source(value: str) -> int | str:

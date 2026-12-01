@@ -11,6 +11,8 @@ __pycache__/
 *.pt
 *.pth
 *.onnx
+!/liveness/assets/face_detection_yunet_2023mar.onnx
+!/liveness/assets/face_attrib_net.onnx
 *.csv
 *.jpg
 *.jpeg
