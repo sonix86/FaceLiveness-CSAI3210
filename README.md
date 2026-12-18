@@ -1,6 +1,6 @@
 # Fool the Camera
 
-CSAI-3210 Assignment 2. A phone supplies the video feed. The laptop detects faces and displays **REAL** or **FAKE** for each detected face using a model trained on your dataset. Predictions run locally and require no action from the people in view.
+A phone supplies the video feed. The laptop detects faces and displays **REAL** or **FAKE** for each detected face using a model trained on your dataset. Predictions run locally and require no action from the people in view.
 
 ## Windows executable
 
