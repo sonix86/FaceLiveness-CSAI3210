@@ -4,11 +4,21 @@ CSAI-3210 Assignment 2. A phone supplies the video feed. The laptop detects face
 
 ## Windows executable
 
-Open `dist/FaceLiveness/FaceLiveness.exe` for a desktop window for recording, video import, training, evaluation and the live demo. Keep the `_internal` folder next to the executable. This build runs the model on the CPU. When launched from this project's `dist` folder, it uses the same `data` and `runs` directories as the Python commands. A copied application folder stores its data next to its executable.
+Open `dist/FaceLiveness-v4/FaceLiveness-v4.exe` for the updated desktop window for recording, video import, training, evaluation and the live demo. Keep the `_internal` folder next to the executable. This build runs the model on the CPU. When launched from this project's `dist` folder, it uses the same `data` and `runs` directories as the Python commands. A copied application folder stores its data next to its executable.
 
 For Camo Studio on this laptop, select source `0` and backend `dshow`. Keep Camo open and confirm that it shows the iPhone. Begin with the recording function. After collecting and labeling all subjects, train the model and then start the demo.
 
-To rebuild, use `build_windows.ps1` with a Python 3.11 environment containing the requirements below, CPU PyTorch and PyInstaller. The default build environment is `.build-venv`. Pass `-PythonExe` to use another CPU environment, or `-AppName FaceLiveness-v2` to build an adjacent copy.
+To rebuild, use `build_windows.ps1` with a Python 3.11 environment containing the requirements below, CPU PyTorch and PyInstaller. The default build environment is `.build-venv`. Pass `-PythonExe` to use another CPU environment, or `-AppName FaceLiveness-v4` to build an adjacent copy.
+
+## Screen and print checks in v4
+
+The live demo now examines the full camera frame as well as the face crop. It associates a surrounding rectangular image with a detected phone, monitor, laptop or book. Three visible sides are sufficient when the fourth continues beyond the frame. A second object pass around a candidate rectangle helps with tilted displays. Two consistent observations produce **FAKE**, overriding a high crop-model score. A brief boundary dropout preserves this decision for at most 0.6 seconds. No old device boxes are reused on new frames.
+
+A separate optical-flow check tests whether the face and surrounding image move together as a plane. It can support a visible print boundary. Mere translation, a stationary face, head direction or a rectangle alone does not establish liveness or a spoof. A live face beside a phone is evaluated separately. Screen/print decisions display their reason without presenting the crop model's raw score as a fused probability.
+
+The custom binary checkpoints remain `runs/liveness-v3.pt` and `runs/liveness-v3-distance.pt`; v4 changes the inference pipeline and does not retrain them on annotated screenshots. The added [Torchvision SSDLite320 COCO model](https://docs.pytorch.org/vision/stable/models/generated/torchvision.models.detection.ssdlite320_mobilenet_v3_large.html) locates generic objects only. It is not a pretrained anti-spoofing classifier. Its local weights and source/license information are in `liveness/assets/`. Inference does not download models or transmit camera images.
+
+Run `python -m unittest discover -s tests -v` for geometry, independent per-face decisions, profile continuity, photo/replay rejection and optical-flow regressions. Real-world validation must include new live people, profiles, several distances, printed photos, phone/laptop photos and replay videos. These checks reduce visible-screen false accepts; they do not guarantee rejection of every print, cropped borderless photo or replay. Archived face crops cannot validate full-scene context. Missing optional object weights produce a visible limited-observation warning.
 
 ## Set up Python on Windows
 
@@ -91,7 +101,7 @@ Prepare assigns entire people to splits, prioritizing coverage across presentati
 
 Training starts from MobileNetV3 Small ImageNet-1K weights, downloaded on the first run. The new final layer produces one logit. The first stage trains the classifier with features frozen. The second stage fine-tunes the classifier and the last two feature modules with a lower learning rate. Feature BatchNorm running statistics stay fixed. Input crops are resized to 224 × 224 and normalized with ImageNet statistics. Training also uses random horizontal flips. [MobileNetV3 Small documentation](https://docs.pytorch.org/vision/stable/models/generated/torchvision.models.mobilenet_v3_small.html)
 
-Pass `--robust-augment` to test additional variations in position, lighting and partial occlusion during training. Measure performance on recordings with the intended viewing angles and coverings.
+Pass `--robust-augment` to test additional variations in position, lighting and partial occlusion during training. `--distance-augment` simulates loss of fine detail by reducing the native crop resolution during training. Measure performance on recordings with the intended viewing angles, distances and coverings.
 
 The checkpoint with the lowest class-balanced validation loss is selected. A crop is REAL when its sigmoid score exceeds the saved threshold. Validation selects the threshold that maximizes live acceptance under a 5% fake acceptance target by default. Ties favor fewer fake accepts, then a higher threshold. The held-out evaluation uses the fixed threshold and reports a confusion matrix, fake acceptance and live rejection. `runs/evaluation.json` supplies the report. Review `runs/evaluation_errors.csv` privately for observed failures. These metrics cover detected crops. Record missed detections and the time of the first label in live rehearsals.
 
@@ -100,9 +110,13 @@ The checkpoint with the lowest class-balanced validation loss is selected. A cro
 Use the command from the Safari section for the bridge. For Camo, run the following.
 
 ```powershell
-& $python -m liveness.demo --source 0 --backend dshow --checkpoint runs/best.pt
+& $python -m liveness.demo --source 0 --backend dshow
 ```
 
-Confirm the feed comes from the iPhone. Each numbered face has its own liveness score. Head direction is relative to the image and gaze is approximate relative to the eyes. The preview can show closed eyes, an open mouth, possible hand overlap, hair across the eyes or nose, a mask, glasses, sunglasses and a visible outline around a face. The liveness score comes from the face crop. Press **Q** to close the window.
+Confirm the feed comes from the iPhone. The demo uses `runs/liveness-v3.pt` when available and otherwise loads `runs/best.pt`. With the v3 checkpoint, the adjacent `runs/liveness-v3-distance.pt` handles small face crops. To use other weights, pass `--checkpoint` and, optionally, `--distance-checkpoint`.
+
+Each numbered face has its own liveness score. The detector scans at two resolutions and checks profiles in both directions. The decision uses a short window of scores, and visible facial motion can support a borderline score. Moving a photo can move the whole box, and a video replay can also contain facial motion. Very small or ambiguous detections can show **UNCERTAIN**. A simple illustrated face on a strongly colored, rounded object may show **FACE-LIKE IMAGE**. Frames without a face or that specific pattern show **No face detected**.
+
+Head direction is relative to the image and gaze is approximate relative to the eyes. The preview can show closed eyes, an open mouth, possible hand overlap, hair across the eyes or nose, a mask, glasses, sunglasses and a visible outline around a face. Press **Q** to close the window.
 
 The bundled model files and license notices are in `liveness/assets/`. Face detection uses the March 2023 YuNet model. Face and hand observations use the Float16 v1 MediaPipe landmark models. Hair overlap uses the MediaPipe Hair Segmenter. Mask and glasses observations use the Qualcomm v0.67.0 float ONNX FaceAttribNet export. [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) · [MediaPipe Face Landmarker](https://developers.google.com/edge/mediapipe/solutions/vision/face_landmarker) · [MediaPipe Hand Landmarker](https://developers.google.com/edge/mediapipe/solutions/vision/hand_landmarker) · [MediaPipe Hair Segmenter](https://huggingface.co/litert-community/MediaPipe-ImageSegmenter-Hair) · [FaceAttribNet](https://huggingface.co/qualcomm/Facial-Attribute-Detection)

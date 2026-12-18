@@ -15,9 +15,11 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+from liveness import APP_VERSION, BASE_CHECKPOINT, LIVE_CHECKPOINT
+
 
 MANIFEST = Path("data/manifest.csv")
-CHECKPOINT = Path("runs/best.pt")
+CHECKPOINT = BASE_CHECKPOINT
 EVALUATION = Path("runs/evaluation.json")
 
 PRESENTATIONS = {
@@ -132,12 +134,13 @@ class FaceLivenessApp:
         self.presentation = tk.StringVar(value=next(iter(PRESENTATIONS)))
         self.count = tk.StringVar(value="20")
         self.rotation = tk.StringVar(value="0")
-        self.checkpoint = tk.StringVar(value=str(CHECKPOINT))
+        demo_checkpoint = LIVE_CHECKPOINT if (workspace / LIVE_CHECKPOINT).is_file() else CHECKPOINT
+        self.checkpoint = tk.StringVar(value=str(demo_checkpoint))
         self.status = tk.StringVar(value="Готово к работе.")
         self.build_window()
 
     def build_window(self):
-        self.window.title("FaceLiveness")
+        self.window.title(f"FaceLiveness v{APP_VERSION}")
         self.window.minsize(660, 620)
         self.window.geometry("760x680")
         self.window.protocol("WM_DELETE_WINDOW", self.close)

@@ -3,26 +3,31 @@
 import argparse
 from contextlib import ExitStack
 from dataclasses import dataclass
-import math
 from pathlib import Path
 import sys
+import time
 
 import cv2
 import numpy as np
 from PIL import Image
 
+from . import APP_VERSION, BASE_CHECKPOINT, DISTANCE_CHECKPOINT, LIVE_CHECKPOINT
 from .accessories import AccessoryObserver
-from .camera import FaceDetector, preview_camera, read_frame
+from .camera import FaceDetector, box_iou, preview_camera, read_frame
+from .face_like import illustrated_faces
 from .face_observations import FaceObservation, FaceObserver
 from .hair_occlusion import HairObservation, HairObserver
-from .model import LivenessPredictor
-from .presentation_context import has_presentation_border
+from .model import LivenessPredictor, predict_live_crops
+from .presentation_context import PresentationObserver, has_presentation_border
+from .temporal import TemporalLiveness
 
 
 LABEL_COLORS = {
     "REAL": (136, 231, 150),
     "FAKE": (115, 181, 255),
-    "UNKNOWN": (181, 202, 217),
+    "CHECKING": (181, 202, 217),
+    "UNCERTAIN": (181, 202, 217),
+    "FACE-LIKE IMAGE": (220, 184, 125),
 }
 HAIR_LABELS = {
     "eyes_and_nose": "Hair over eyes and nose",
@@ -44,6 +49,7 @@ class FaceResult:
     accessories: tuple[str, ...]
     hair: HairObservation
     possible_border: bool
+    detail: str = ""
 
 
 def classify_faces(
@@ -53,36 +59,50 @@ def classify_faces(
     observer: FaceObserver,
     accessory_observer: AccessoryObserver,
     hair_observer: HairObserver,
+    temporal: TemporalLiveness,
+    now: float,
+    distance_predictor: LivenessPredictor | None = None,
+    presentation_observer: PresentationObserver | None = None,
 ) -> list[FaceResult]:
-    faces = [(face.face_box or face.box, face.image) for face in detector.crop_faces(frame)]
+    drawings = illustrated_faces(frame)
+    drawings_results = [FaceResult(box, "FACE-LIKE IMAGE", None, FaceObservation(), (), HairObservation(), False)
+                        for box in drawings]
+    faces = [face for face in detector.crop_faces(frame)
+             if not any(_on_illustration(face.face_box or face.box, drawing) for drawing in drawings)]
     if not faces:
-        return []
+        temporal.update([], [], [], [], now)
+        return drawings_results
 
-    # Use the on-screen order to associate each detail row with its current box.
-    faces.sort(key=lambda face: face[0])
-    boxes = [box for box, _ in faces]
-    images = [Image.fromarray(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)) for _, crop in faces]
-    scores = predictor.predict_real_batch(images)
+    faces.sort(key=lambda face: face.face_box or face.box)
+    boxes = [face.face_box or face.box for face in faces]
+    images = [Image.fromarray(cv2.cvtColor(face.image, cv2.COLOR_BGR2RGB)) for face in faces]
+    scores = predict_live_crops(images, predictor, distance_predictor)
     observations = observer.observe(frame, boxes)
     tight_crops = [frame[top:bottom, left:right] for left, top, right, bottom in boxes]
     accessories = accessory_observer.observe(tight_crops)
     hair = hair_observer.observe(frame, boxes)
-    borders = has_presentation_border(frame, boxes)
-    results = []
-    for box, score, observation, items, hair_cover, border in zip(
-        boxes, scores, observations, accessories, hair, borders, strict=True,
-    ):
-        if math.isfinite(score) and 0 <= score <= 1:
-            label = "REAL" if score > predictor.threshold else "FAKE"
-        else:
-            label, score = "UNKNOWN", None
-        results.append(FaceResult(box, label, score, observation, items, hair_cover, border))
-    return results
+    evidence = (presentation_observer.observe(frame, boxes) if presentation_observer is not None
+                else has_presentation_border(frame, boxes))
+    borders = [item if isinstance(item, bool) else item.border for item in evidence]
+    decisions = temporal.update(faces, scores, observations, evidence, now, frame)
+    people = [FaceResult(box, decision.label, decision.score, observation, items, hair_cover, border, decision.detail)
+              for box, decision, observation, items, hair_cover, border in zip(
+                  boxes, decisions, observations, accessories, hair, borders, strict=True)]
+    return sorted([*people, *drawings_results], key=lambda result: result.box)
+
+
+def _on_illustration(face: tuple[int, int, int, int], drawing: tuple[int, int, int, int]) -> bool:
+    left, top, right, bottom = face
+    center_x, center_y = (left + right) / 2, (top + bottom) / 2
+    return (drawing[0] <= center_x <= drawing[2] and drawing[1] <= center_y <= drawing[3]
+            and box_iou(face, drawing) >= 0.12)
 
 
 def observation_lines(
     result: FaceResult, hand_available: bool, accessory_available: bool,
 ) -> tuple[str, ...]:
+    if result.label == "FACE-LIKE IMAGE":
+        return ("Drawn face pattern",)
     observation = result.observation
     eyes_covered = "sunglasses" in result.accessories or result.hair.eye_zone_covered is True
     gaze = "unknown" if eyes_covered else observation.gaze_direction
@@ -109,13 +129,15 @@ def observation_lines(
     hair = HAIR_LABELS.get(result.hair.label)
     if hair:
         lines = (*lines, hair)
-    return (*lines, "Possible border") if result.possible_border else lines
+    if result.possible_border:
+        lines = (*lines, "Possible border")
+    return (*lines, result.detail) if result.detail else lines
 
 
 def score_label(result: FaceResult) -> str:
     if result.score is None:
         return result.label
-    return f"{result.label}  p(REAL) {result.score:.3f}"
+    return f"{result.label}  score {result.score:.3f}"
 
 
 def draw_face_label(
@@ -156,16 +178,18 @@ def render_demo(
     line_height = round(21 * scale)
     margin = round(14 * scale)
     header_height = 3 * line_height + margin
-    row_height = 7 * line_height + margin
+    row_height = 8 * line_height + margin
     extra_height = max(0, header_height + len(results) * row_height + margin - height)
     display = cv2.copyMakeBorder(frame, 0, extra_height, 0, panel_width, cv2.BORDER_CONSTANT,
                                  value=PANEL_COLOR)
 
     panel_x = width + margin
     text_y = margin + round(12 * scale)
-    status = "No face detected" if not results else (
-        "1 face in view" if len(results) == 1 else f"{len(results)} faces in view"
-    )
+    faces = sum(result.label != "FACE-LIKE IMAGE" for result in results)
+    if faces:
+        status = "1 face in view" if faces == 1 else f"{faces} faces in view"
+    else:
+        status = "Face-like image" if results else "No face detected"
     cv2.putText(display, status, (panel_x, text_y), FONT, 0.71 * scale, TEXT_COLOR,
                 max(1, round(2 * scale)), cv2.LINE_AA)
     cv2.putText(display, "Q or Esc to quit", (panel_x, text_y + line_height), FONT,
@@ -199,9 +223,19 @@ def show_demo(window: str, display: np.ndarray) -> int:
 
 
 def run_demo(args: argparse.Namespace) -> None:
+    cv2.setNumThreads(min(cv2.getNumThreads(), 4))
     detector = FaceDetector()
     predictor = LivenessPredictor(args.checkpoint, device=args.device)
-    window = "CSAI-3210 - Face Liveness"
+    distance_checkpoint = args.distance_checkpoint
+    if distance_checkpoint is None and args.checkpoint.name == LIVE_CHECKPOINT.name:
+        beside = args.checkpoint.with_name(DISTANCE_CHECKPOINT.name)
+        if beside.is_file():
+            distance_checkpoint = beside
+    distance_predictor = (LivenessPredictor(distance_checkpoint, device=args.device)
+                          if distance_checkpoint else None)
+    temporal = TemporalLiveness(predictor.threshold)
+    presentation_observer = PresentationObserver()
+    window = f"CSAI-3210 - Face Liveness v{APP_VERSION}"
     previous_warnings = ()
 
     with ExitStack() as resources:
@@ -214,8 +248,10 @@ def run_demo(args: argparse.Namespace) -> None:
         camera = resources.enter_context(preview_camera(args.source, window, args.backend))
         while True:
             frame = read_frame(camera)
-            results = classify_faces(frame, detector, predictor, observer, accessory_observer, hair_observer)
-            warnings = tuple(filter(None, (observer.warning, accessory_observer.warning, hair_observer.warning)))
+            results = classify_faces(frame, detector, predictor, observer, accessory_observer, hair_observer,
+                                     temporal, time.monotonic(), distance_predictor, presentation_observer)
+            warnings = tuple(filter(None, (observer.warning, accessory_observer.warning, hair_observer.warning,
+                                            presentation_observer.warning)))
             if warnings and warnings != previous_warnings:
                 print("Face observations: " + " | ".join(warnings), file=sys.stderr, flush=True)
             previous_warnings = warnings
@@ -231,7 +267,9 @@ def main():
     parser.add_argument("--source", default="0", help="Camera index or HTTP(S)/RTSP stream URL")
     parser.add_argument("--backend", choices=("auto", "dshow"), default="auto",
                         help="Use DirectShow for a Windows virtual camera when needed")
-    parser.add_argument("--checkpoint", type=Path, default=Path("runs/best.pt"))
+    parser.add_argument("--checkpoint", type=Path,
+                        default=LIVE_CHECKPOINT if LIVE_CHECKPOINT.is_file() else BASE_CHECKPOINT)
+    parser.add_argument("--distance-checkpoint", type=Path, help="Optional checkpoint for small faces.")
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     args = parser.parse_args()
 

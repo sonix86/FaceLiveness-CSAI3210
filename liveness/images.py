@@ -1,3 +1,5 @@
+import cv2
+import numpy as np
 import torch
 import torch.nn.functional as functional
 from PIL import Image
@@ -8,7 +10,8 @@ from .model import IMAGE_SIZE, image_transform
 
 
 class FaceDataset(Dataset):
-    def __init__(self, records: list, training: bool = False, robust_augment: bool = False):
+    def __init__(self, records: list, training: bool = False, robust_augment: bool = False,
+                 distance_augment: bool = False):
         self.records = records
         self.transform = image_transform(training)
         if training and robust_augment:
@@ -24,6 +27,8 @@ class FaceDataset(Dataset):
                 self.transform,
                 transforms.RandomErasing(p=0.2, scale=(0.025, 0.10), ratio=(0.3, 2.5)),
             ])
+        if training and distance_augment:
+            self.transform = transforms.Compose([transforms.RandomApply([_random_distance], p=0.55), self.transform])
 
     def __len__(self) -> int:
         return len(self.records)
@@ -36,6 +41,21 @@ class FaceDataset(Dataset):
         except OSError as error:
             raise ValueError(f"Unable to read image {record.path}: {error}") from error
         return tensor, float(record.label)
+
+
+def resize_details(image: Image.Image, pixels: int) -> Image.Image:
+    """Reduce available visual detail while retaining the original crop field of view."""
+    width, height = image.size
+    scale = min(1.0, pixels / max(width, height))
+    if scale == 1.0:
+        return image
+    smaller = cv2.resize(np.asarray(image), (max(1, round(width * scale)), max(1, round(height * scale))),
+                         interpolation=cv2.INTER_AREA)
+    return Image.fromarray(smaller)
+
+
+def _random_distance(image: Image.Image) -> Image.Image:
+    return resize_details(image, torch.randint(28, 113, ()).item())
 
 
 @torch.inference_mode()

@@ -30,6 +30,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--val-max-fake-accept-rate", type=float, default=0.05)
     parser.add_argument("--robust-augment", action="store_true",
                         help="Augment training crops with mild affine, lighting and occlusion variations.")
+    parser.add_argument("--distance-augment", action="store_true",
+                        help="Train with downsampled crops to simulate lower face detail at distance.")
     args = parser.parse_args()
     if args.batch_size < 1 or args.head_epochs < 1 or args.finetune_epochs < 0:
         parser.error("Use a positive batch size and head epoch count, and a nonnegative fine-tuning epoch count.")
@@ -106,7 +108,8 @@ def train(args: argparse.Namespace) -> None:
     pin_memory = device.type == "cuda"
     print(f"Training on {device} with {len(train_records)} train and {len(val_records)} validation crops.", flush=True)
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    train_loader = DataLoader(FaceDataset(train_records, training=True, robust_augment=args.robust_augment),
+    train_loader = DataLoader(FaceDataset(train_records, training=True, robust_augment=args.robust_augment,
+                                         distance_augment=args.distance_augment),
                               batch_size=args.batch_size,
                               shuffle=True, pin_memory=pin_memory)
     val_loader = DataLoader(FaceDataset(val_records), batch_size=args.batch_size, pin_memory=pin_memory)
@@ -151,6 +154,7 @@ def train(args: argparse.Namespace) -> None:
         "weight_decay": args.weight_decay,
         "positive_weight": positive_weight,
         "robust_augment": args.robust_augment,
+        "distance_augment": args.distance_augment,
         "selected_stage": best["stage"],
         "selected_epoch": best["epoch"],
         "selected_val_loss": best["loss"],

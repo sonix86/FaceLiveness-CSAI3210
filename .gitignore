@@ -10,6 +10,7 @@ __pycache__/
 /report/*.pdf
 *.pt
 *.pth
+!/liveness/assets/ssdlite320_mobilenet_v3_large_coco-a79551df.pth
 *.onnx
 !/liveness/assets/face_detection_yunet_2023mar.onnx
 !/liveness/assets/face_attrib_net.onnx

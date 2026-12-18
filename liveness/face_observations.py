@@ -30,6 +30,8 @@ class FaceObservation:
     gaze_direction: str = "unknown"
     expression: str = "unknown"
     hand_overlap: bool = False
+    pose: tuple[float, float] | None = None
+    motion_shape: tuple[float, float, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -134,7 +136,7 @@ class FaceObserver:
             return unknown
 
         height, width = frame_bgr.shape[:2]
-        scale = min(1.0, 640 / max(height, width))
+        scale = min(1.0, 960 / max(height, width))
         analysis = frame_bgr
         if scale < 1.0:
             analysis = cv2.resize(
@@ -178,13 +180,14 @@ class FaceObserver:
 
             head = _direction(*face.pose, 14, 16) if face.pose is not None else "unknown"
             if hand_overlap:
-                observations.append(FaceObservation(head_direction=head, hand_overlap=True))
+                observations.append(FaceObservation(head_direction=head, hand_overlap=True, pose=face.pose))
                 continue
 
             eyes = [_eye_measurements(face.mesh, landmarks) for landmarks in _EYES]
             expression = _expression(face.mesh, eyes, face.scores)
             gaze = _gaze(eyes, face.pose) if expression != "blink" else "unknown"
-            observations.append(FaceObservation(head, gaze, expression, hand_overlap))
+            observations.append(FaceObservation(head, gaze, expression, False, face.pose,
+                                                _motion_shape(face.mesh, eyes)))
 
         return observations
 
@@ -193,7 +196,7 @@ class FaceObserver:
     ) -> _FaceFeatures | None:
         left, top, right, bottom = boxes[index]
         box_width, box_height = right - left, bottom - top
-        if self._face_asset is None or min(box_width, box_height) < 38:
+        if self._face_asset is None or min(box_width, box_height) < 27:
             return None
 
         # Keep the per-box detector stateless so it never tracks a neighbouring crop.
@@ -294,7 +297,7 @@ def _match_faces(boxes: list[Box], meshes: list[np.ndarray]) -> dict[int, int]:
 
 def _clear_face(gray: np.ndarray, mesh: np.ndarray) -> bool:
     x, y, width, height = cv2.boundingRect(mesh[list(_FACE_OVAL)])
-    if min(width, height) < 46:
+    if min(width, height) < 34:
         return False
     frame_height, frame_width = gray.shape
     roi = gray[max(0, y):min(frame_height, y + height), max(0, x):min(frame_width, x + width)]
@@ -375,6 +378,16 @@ def _expression(mesh: np.ndarray, eyes: list, scores: dict[str, float]) -> str:
     if scores.get("jawOpen", 0) >= 0.42 or mouth_opening >= 0.29:
         return "mouth_open"
     return "neutral"
+
+
+def _motion_shape(mesh: np.ndarray, eyes: list) -> tuple[float, float, float] | None:
+    if any(eye is None for eye in eyes):
+        return None
+    mouth_width = np.linalg.norm(mesh[61] - mesh[291])
+    if mouth_width < 12 or any(not 0 <= eye[0] <= 0.7 for eye in eyes):
+        return None
+    jaw = float(np.linalg.norm(mesh[13] - mesh[14]) / mouth_width)
+    return eyes[0][0], eyes[1][0], jaw
 
 
 def _hand_mask(result, width: int, height: int) -> np.ndarray | None:

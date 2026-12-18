@@ -13,6 +13,7 @@ WEIGHTS = MobileNet_V3_Small_Weights.IMAGENET1K_V1
 IMAGE_SIZE = 224
 CHECKPOINT_VERSION = 1
 INFERENCE_BATCH_SIZE = 16
+DISTANCE_CROP_EDGE = 112
 
 
 def select_device(device: str) -> torch.device:
@@ -71,3 +72,21 @@ class LivenessPredictor:
             batch = torch.stack(tensors).to(self.device)
             scores.extend(self.model(batch).flatten().sigmoid().cpu().tolist())
         return scores
+
+
+def predict_live_crops(images: list[Image.Image], standard: LivenessPredictor,
+                       distant: LivenessPredictor | None) -> list[float]:
+    if distant is None:
+        return standard.predict_real_batch(images)
+
+    near, far = [], []
+    for index, image in enumerate(images):
+        (far if max(image.size) <= DISTANCE_CROP_EDGE else near).append(index)
+    result = [0.0] * len(images)
+    for index, score in zip(near, standard.predict_real_batch([images[i] for i in near]), strict=True):
+        result[index] = score
+    offset = standard.threshold - distant.threshold
+    for index, score in zip(far, distant.predict_real_batch([images[i] for i in far]), strict=True):
+        # Put both model-specific decision boundaries on the same score scale for tracking.
+        result[index] = min(1.0, max(0.0, score + offset)) if 0 <= score <= 1 else score
+    return result

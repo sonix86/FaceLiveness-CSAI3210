@@ -66,7 +66,8 @@ if 'CPUExecutionProvider' not in onnxruntime.get_available_providers():
 $assetsDirectory = Join-Path $repo 'liveness\assets'
 foreach ($modelFile in @(
     'face_detection_yunet_2023mar.onnx', 'face_landmarker.task', 'hand_landmarker.task',
-    'face_attrib_net.onnx', 'face_attrib_net.data', 'hair_segmenter.tflite'
+    'face_attrib_net.onnx', 'face_attrib_net.data', 'hair_segmenter.tflite', 'haarcascade_profileface.xml',
+    'ssdlite320_mobilenet_v3_large_coco-a79551df.pth'
 )) {
     $modelPath = Join-Path $assetsDirectory $modelFile
     if (-not (Test-Path -LiteralPath $modelPath -PathType Leaf)) {
